@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DocumentProcessingService } from './document-processing.service';
 import { SuperlikersService } from '@superlikers/superlikers.service';
@@ -239,6 +240,88 @@ describe('DocumentProcessingService', () => {
       const result = await service.webhook(campaign, webhookDto);
       expect(handleHttpError).toHaveBeenCalledWith(error);
       expect(result).toBeUndefined();
+    });
+  });
+
+  describe('line item logging', () => {
+    const campaign = 'sz';
+    const webhookDto: WebhookDto = { event: 'document.updated', data: [{ id: 527672313, changed_fields: ['tags'] }] };
+    let warn: jest.SpyInstance;
+
+    const mockApprovedDocument = (lineItems: Record<string, unknown>[]) => {
+      const document = {
+        id: 527672313,
+        tags: [{ name: 'APPROVED' }],
+        external_id: 'Maria2410',
+        total: 289,
+        line_items: lineItems,
+      };
+      (veryfiService.getDocument as jest.Mock).mockResolvedValue(document);
+      (superlikersService.registerSale as jest.Mock).mockResolvedValue({ points: 289 });
+      (veryfiService.addTagToDocument as jest.Mock).mockResolvedValue({});
+    };
+
+    beforeEach(() => {
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('logs line items when no product qualifies, and still calls Superlikers', async () => {
+      mockApprovedDocument([{ description: 'TENA PANTS M', total: null, quantity: 1, tags: ['PRODUCT_FOUND'] }]);
+      (getSaleBody as jest.Mock).mockReturnValue({ campaign, uid: 'Maria2410', ref: '527672313', products: [] });
+
+      await service.webhook(campaign, webhookDto);
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'sale_no_products',
+          documentId: 527672313,
+          lineItemsCount: 1,
+          lineItems: [expect.objectContaining({ description: 'TENA PANTS M', total: null, tags: ['PRODUCT_FOUND'] })],
+        }),
+      );
+      expect(superlikersService['registerSale']).toHaveBeenCalled();
+    });
+
+    it('logs PRODUCT_FOUND lines dropped for having no price', async () => {
+      mockApprovedDocument([
+        { description: 'TENA SLIP G', total: 289, quantity: 1, tags: ['PRODUCT_FOUND'] },
+        { description: 'TENA PANTS M', total: 0, quantity: 1, tags: ['PRODUCT_FOUND'] },
+        { description: 'LECHE', total: 30, quantity: 1, tags: [] },
+      ]);
+      (getSaleBody as jest.Mock).mockReturnValue({
+        campaign,
+        uid: 'Maria2410',
+        ref: '527672313',
+        products: [{ ref: 'TENA SLIP G', price: 289, quantity: 1 }],
+      });
+
+      await service.webhook(campaign, webhookDto);
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'sale_products_without_price',
+          lineItems: [expect.objectContaining({ description: 'TENA PANTS M', total: 0 })],
+        }),
+      );
+      expect(warn).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'sale_no_products' }));
+    });
+
+    it('does not warn when every PRODUCT_FOUND line has a price', async () => {
+      mockApprovedDocument([{ description: 'TENA SLIP G', total: 289, quantity: 1, tags: ['PRODUCT_FOUND'] }]);
+      (getSaleBody as jest.Mock).mockReturnValue({
+        campaign,
+        uid: 'Maria2410',
+        ref: '527672313',
+        products: [{ ref: 'TENA SLIP G', price: 289, quantity: 1 }],
+      });
+
+      await service.webhook(campaign, webhookDto);
+
+      expect(warn).not.toHaveBeenCalled();
     });
   });
 });
