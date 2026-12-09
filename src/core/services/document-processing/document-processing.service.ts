@@ -1,6 +1,6 @@
 import { ProcessDocumentByIdDto } from '@core/dtos/process-document-by-id.dto';
 import { ProcessDocumentSaleDto } from '@core/dtos/process-document-sale.dto';
-import { VeryfiReceipt } from '@core/interfaces/veryfi.interfaces';
+import { VeryfiProduct, VeryfiReceipt } from '@core/interfaces/veryfi.interfaces';
 import { Injectable, Logger } from '@nestjs/common';
 
 import { handleHttpError } from '@shared/utils/http-error-handler';
@@ -187,6 +187,7 @@ export class DocumentProcessingService {
         discount: sale.discount,
         total: document.total,
       });
+      this.logLineItemIssues(document, context, sale.products?.length ?? 0);
 
       const saleResponse = await this.superlikersService.registerSale(sale);
       saleRegistered = true;
@@ -213,6 +214,39 @@ export class DocumentProcessingService {
         (err as Error)?.stack,
       );
       handleHttpError(err);
+    }
+  }
+
+  /**
+   * Logs a summary of the ticket's line items when products were left out of the sale:
+   * - sale_no_products: no line qualified (needs PRODUCT_FOUND and total > 0)
+   * - sale_products_without_price: some PRODUCT_FOUND lines were dropped for having no total
+   */
+  private logLineItemIssues(document: VeryfiReceipt, context: Record<string, unknown>, productsCount: number) {
+    const lineItems = document.line_items ?? [];
+    const summarize = (items: VeryfiProduct[]) =>
+      items.slice(0, 30).map((item) => ({
+        description: item.description?.slice(0, 80),
+        total: item.total,
+        price: item.price,
+        quantity: item.quantity,
+        tags: item.tags,
+      }));
+
+    if (productsCount === 0) {
+      this.logger.warn({
+        event: 'sale_no_products',
+        ...context,
+        tags: document.tags?.map((tag) => tag.name),
+        lineItemsCount: lineItems.length,
+        lineItems: summarize(lineItems),
+      });
+      return;
+    }
+
+    const withoutPrice = lineItems.filter((item) => item.tags?.includes('PRODUCT_FOUND') && !item.total);
+    if (withoutPrice.length) {
+      this.logger.warn({ event: 'sale_products_without_price', ...context, lineItems: summarize(withoutPrice) });
     }
   }
 
