@@ -10,6 +10,8 @@ import { validateData } from '@veryfi/utils/validateDocument';
 import { getSaleBody } from '@superlikers/utils/process-products';
 import { DeviceDataDto } from '@veryfi/dtos/device-data.dto';
 import { ProcessDocumentByIdDto } from '@core/dtos/process-document-by-id.dto';
+import { UploadAuditService } from '@shared/upload-audit/upload-audit.service';
+import { ValidationError } from '@shared/utils/validation-error';
 
 jest.mock('@shared/utils/http-error-handler', () => ({
   handleHttpError: jest.fn(),
@@ -27,11 +29,15 @@ describe('DocumentProcessingService', () => {
   let service: DocumentProcessingService;
   let superlikersService: SuperlikersService;
   let veryfiService: VeryfiService;
+  let uploadAudit: { recordUpload: jest.Mock; recordOutcome: jest.Mock };
 
   beforeEach(async () => {
+    uploadAudit = { recordUpload: jest.fn(), recordOutcome: jest.fn() };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DocumentProcessingService,
+        { provide: UploadAuditService, useValue: uploadAudit },
         {
           provide: SuperlikersService,
           useValue: {
@@ -73,7 +79,11 @@ describe('DocumentProcessingService', () => {
     };
 
     it('should process document successfully', async () => {
-      const uploadResponse = { id: 1, tags: [] };
+      const uploadResponse = {
+        id: 1,
+        tags: [],
+        meta: { device_id: 'device-1', source: 'lens.web', fraud: { decision: 'Not Fraud' } },
+      };
       (veryfiService.uploadDocument as jest.Mock).mockResolvedValue(uploadResponse);
       (veryfiService.updateDocument as jest.Mock).mockResolvedValue({});
 
@@ -90,7 +100,19 @@ describe('DocumentProcessingService', () => {
 
       (veryfiService.addTagToDocument as jest.Mock).mockResolvedValue({});
 
-      const result = await service.processDocument(processDocumentDto);
+      const result = await service.processDocument(processDocumentDto, { ip: '203.0.113.7', userAgent: 'jest' });
+
+      expect(uploadAudit.recordUpload).toHaveBeenCalledWith({
+        documentId: 1,
+        campaign: 'testCampaign',
+        uid: 'user123',
+        ip: '203.0.113.7',
+        userAgent: 'jest',
+        deviceId: 'device-1',
+        source: 'lens.web',
+        fraudDecision: 'Not Fraud',
+      });
+      expect(uploadAudit.recordOutcome).toHaveBeenCalledWith(1, { status: 'approved', points: 10, via: 'upload' });
 
       expect(veryfiService['uploadDocument']).toHaveBeenCalledWith({
         deviceData: processDocumentDto.deviceData,
@@ -126,6 +148,30 @@ describe('DocumentProcessingService', () => {
       const result = await service.processDocument(processDocumentDto);
       expect(handleHttpError).toHaveBeenCalledWith(error);
       expect(result).toBeUndefined();
+      expect(uploadAudit.recordUpload).not.toHaveBeenCalled();
+      expect(uploadAudit.recordOutcome).not.toHaveBeenCalled();
+    });
+
+    it('records a rejected outcome with the ticket tags when validation fails', async () => {
+      const uploadResponse = { id: 7, tags: [{ name: 'DUPLICATED' }, { name: 'REJECTED' }] };
+      (veryfiService.uploadDocument as jest.Mock).mockResolvedValue(uploadResponse);
+      (veryfiService.updateDocument as jest.Mock).mockResolvedValue({});
+      const error = new ValidationError('Parece que esta factura ya ha sido registrada. Ref: 7');
+      (validateData as jest.Mock).mockImplementationOnce(() => {
+        throw error;
+      });
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      await service.processDocument(processDocumentDto);
+
+      expect(uploadAudit.recordUpload).toHaveBeenCalledWith(expect.objectContaining({ documentId: 7 }));
+      expect(uploadAudit.recordOutcome).toHaveBeenCalledWith(7, {
+        status: 'rejected',
+        reason: 'Parece que esta factura ya ha sido registrada. Ref: 7',
+        tags: ['DUPLICATED', 'REJECTED'],
+        via: 'upload',
+      });
+      expect(handleHttpError).toHaveBeenCalledWith(error);
     });
   });
 
@@ -218,6 +264,7 @@ describe('DocumentProcessingService', () => {
       expect(veryfiService['getDocument']).toHaveBeenCalledTimes(2);
       expect(superlikersService['registerSale']).toHaveBeenCalledTimes(1);
       expect(veryfiService['addTagToDocument']).toHaveBeenCalledTimes(1);
+      expect(uploadAudit.recordOutcome).toHaveBeenCalledWith(1, { status: 'approved', points: 5, via: 'webhook' });
 
       expect(result).toEqual({
         ok: true,

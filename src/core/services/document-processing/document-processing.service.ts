@@ -5,12 +5,20 @@ import { Injectable, Logger } from '@nestjs/common';
 
 import { handleHttpError } from '@shared/utils/http-error-handler';
 import { maskUid } from '@shared/utils/mask-uid';
+import { ValidationError } from '@shared/utils/validation-error';
+import { UploadAuditService } from '@shared/upload-audit/upload-audit.service';
 import { SuperlikersService } from '@superlikers/superlikers.service';
 import { getSaleBody } from '@superlikers/utils/process-products';
 import { ProcessDocumentDto } from '@veryfi/dtos/process-document.dto';
 import { WebhookDto } from '@veryfi/dtos/webhook.dto';
 import { validateData } from '@veryfi/utils/validateDocument';
 import { VeryfiService } from '@veryfi/veryfi.service';
+
+/** Who sent the upload, for the logs. */
+export interface UploadClient {
+  ip?: string;
+  userAgent?: string;
+}
 
 @Injectable()
 export class DocumentProcessingService {
@@ -19,29 +27,48 @@ export class DocumentProcessingService {
   constructor(
     private readonly superlikersService: SuperlikersService,
     private readonly veryfiService: VeryfiService,
+    private readonly uploadAudit: UploadAuditService,
   ) {}
 
-  async processDocument(processDocumentDto: ProcessDocumentDto) {
+  async processDocument(processDocumentDto: ProcessDocumentDto, client: UploadClient = {}) {
     const { deviceData, document, campaign, uid } = processDocumentDto;
+    let uploaded: VeryfiReceipt | undefined;
 
     try {
       // Upload document
-      const uploadDocumentResponse = await this.veryfiService.uploadDocument({ deviceData, document, campaign });
-      const { id } = uploadDocumentResponse;
-      this.logger.log({ event: 'document_uploaded', documentId: id, uid: maskUid(uid), campaign });
+      uploaded = await this.veryfiService.uploadDocument({ deviceData, document, campaign });
+      const { id, meta } = uploaded;
+      const details = {
+        ip: client.ip,
+        userAgent: client.userAgent,
+        deviceId: meta?.device_id,
+        source: meta?.source,
+        fraudDecision: (meta?.fraud as { decision?: string } | undefined)?.decision,
+      };
+      this.logger.log({ event: 'document_uploaded', documentId: id, uid: maskUid(uid), campaign, ...details });
+      await this.uploadAudit.recordUpload({ documentId: id, campaign, uid, ...details });
 
       // Update document with uid
       const notesData = { external_id: uid };
       await this.veryfiService.updateDocument({ documentId: id, campaign, data: notesData });
 
       // Validate tags
-      this.validate(uploadDocumentResponse, campaign, uid);
+      this.validate(uploaded, campaign, uid);
 
       // Get sale information and register it in Superlikers
-      await this.processApprovedDocument(uid, uploadDocumentResponse, campaign);
+      const points = await this.processApprovedDocument(uid, uploaded, campaign);
+      await this.uploadAudit.recordOutcome(id, { status: 'approved', points, via: 'upload' });
 
       return { ok: true, message: 'La factura se subió correctamente.' };
     } catch (err) {
+      if (uploaded) {
+        await this.uploadAudit.recordOutcome(uploaded.id, {
+          status: err instanceof ValidationError ? 'rejected' : 'error',
+          reason: (err as Error)?.message,
+          tags: uploaded.tags?.map((tag) => tag.name),
+          via: 'upload',
+        });
+      }
       handleHttpError(err);
     }
   }
@@ -125,9 +152,11 @@ export class DocumentProcessingService {
 
       // Process each approved document using Promise.allSettled
       const results = await Promise.allSettled(
-        documents.map((document) => {
+        documents.map(async (document) => {
           const uid = document.external_id!;
-          return this.processApprovedDocument(uid, document, campaign);
+          const points = await this.processApprovedDocument(uid, document, campaign);
+          await this.uploadAudit.recordOutcome(document.id, { status: 'approved', points, via: 'webhook' });
+          return points;
         }),
       );
 

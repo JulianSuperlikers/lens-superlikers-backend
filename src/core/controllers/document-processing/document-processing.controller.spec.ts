@@ -4,6 +4,7 @@ import { DocumentProcessingService } from '@core/services/document-processing/do
 import { ProcessDocumentDto } from '@veryfi/dtos/process-document.dto';
 import { WebhookDto } from '@veryfi/dtos/webhook.dto';
 import { ProcessDocumentByIdDto } from '@core/dtos/process-document-by-id.dto';
+import { Request } from 'express';
 
 describe('DocumentProcessingController', () => {
   let controller: DocumentProcessingController;
@@ -36,15 +37,19 @@ describe('DocumentProcessingController', () => {
     const processDocumentDto: ProcessDocumentDto = {
       document: 'sampleDocumentData',
     } as ProcessDocumentDto;
+    const req = { ip: '203.0.113.7', headers: { 'user-agent': 'jest' } } as unknown as Request;
 
     it('should call processDocument from documentProcessingService and return its result', async () => {
       const serviceResult = { success: true };
       (service.processDocument as jest.Mock).mockResolvedValueOnce(serviceResult);
 
-      const result = await controller.processDocument(processDocumentDto);
+      const result = await controller.processDocument(processDocumentDto, req);
 
       expect(service['processDocument']).toHaveBeenCalledTimes(1);
-      expect(service['processDocument']).toHaveBeenCalledWith(processDocumentDto);
+      expect(service['processDocument']).toHaveBeenCalledWith(processDocumentDto, {
+        ip: '203.0.113.7',
+        userAgent: 'jest',
+      });
       expect(result).toEqual(serviceResult);
     });
 
@@ -52,7 +57,7 @@ describe('DocumentProcessingController', () => {
       const errorMessage = 'Processing failed';
       (service.processDocument as jest.Mock).mockRejectedValueOnce(new Error(errorMessage));
 
-      await expect(controller.processDocument(processDocumentDto)).rejects.toThrow(errorMessage);
+      await expect(controller.processDocument(processDocumentDto, req)).rejects.toThrow(errorMessage);
     });
   });
 

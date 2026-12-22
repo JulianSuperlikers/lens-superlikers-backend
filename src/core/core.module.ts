@@ -3,9 +3,10 @@ import { DocumentProcessingService } from './services/document-processing/docume
 import { DocumentProcessingController } from './controllers/document-processing/document-processing.controller';
 import { SuperlikersModule } from '@superlikers/superlikers.module';
 import { VeryfiModule } from '@veryfi/veryfi.module';
+import { SharedModule } from '@shared/shared.module';
 
 @Module({
-  imports: [SuperlikersModule, VeryfiModule],
+  imports: [SuperlikersModule, VeryfiModule, SharedModule],
   providers: [DocumentProcessingService],
   controllers: [DocumentProcessingController],
 })
