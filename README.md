@@ -34,7 +34,35 @@ SABA_VERYFI_CLIENT_ID=your_client_id          # ID de cliente Veryfi para SABA
 SABA_VERYFI_CLIENT_SECRET=your_client_secret  # Secreto de cliente Veryfi para SABA
 SABA_VERYFI_API_KEY=your_api_key              # Clave API Veryfi para SABA
 SABA_VERYFI_USERNAME=your_username            # Usuario Veryfi para SABA
+
+# Registro de subidas en Redis (opcionales)
+REDIS_URL=redis://...            # Sin ella no se guarda el registro; el resto funciona igual
+UPLOAD_AUDIT_RETENTION_DAYS=365  # Días que se conserva cada registro (por defecto: 365)
+TRUST_PROXY=1                    # Saltos de proxy para leer la IP real del usuario (por defecto: 1)
 ```
+
+### Registro de subidas
+
+Cada factura que llega a `/api/process_document` queda guardada en Redis, para que no se pierda con los deploys ni con la rotación de logs de Railway. Si Redis falla, la subida sigue normal y se registra `upload_audit_failed`.
+
+| Clave | Contenido |
+|---|---|
+| `upload:{documentId}` | Hash con `campaign`, `uid`, `uploadedAt`, `ip`, `userAgent`, `deviceId`, `source`, `fraudDecision`, y el resultado: `status` (`uploaded`, `approved`, `rejected`, `error`), `points`, `reason`, `tags`, `via` (`upload` o `webhook`), `processedAt` |
+| `uploads:{campaign}:all` | Todos los tickets de la campaña, ordenados por fecha de subida |
+| `uploads:{campaign}:uid:{correo}` | Tickets de una cuenta (correo en minúsculas) |
+| `uploads:{campaign}:ip:{ip}` | Tickets subidos desde una IP |
+| `uploads:{campaign}:device:{deviceId}` | Tickets subidos desde un dispositivo |
+
+Consultas útiles con `redis-cli`:
+
+```
+HGETALL upload:546960933                                  # detalle de un ticket
+ZREVRANGE uploads:ua:uid:correo@gmail.com 0 -1 WITHSCORES # tickets de una cuenta, del más reciente
+ZREVRANGE uploads:ua:ip:203.0.113.7 0 -1                  # tickets desde una IP
+ZCARD uploads:ua:device:<deviceId>                        # cuántos tickets desde un dispositivo
+```
+
+El puntaje de los índices es la fecha de subida en milisegundos.
 
 ### Agregar una nueva campaña/programa
 

@@ -1,4 +1,5 @@
-import { Body, Controller, Post, Query } from '@nestjs/common';
+import { Body, Controller, Post, Query, Req } from '@nestjs/common';
+import { Request } from 'express';
 
 import { ProcessDocumentDto } from '@veryfi/dtos/process-document.dto';
 import { WebhookDto } from '@veryfi/dtos/webhook.dto';
@@ -11,8 +12,9 @@ export class DocumentProcessingController {
   constructor(private readonly documentProcessingService: DocumentProcessingService) {}
 
   @Post('process_document')
-  async processDocument(@Body() processDocumentDto: ProcessDocumentDto) {
-    return this.documentProcessingService.processDocument(processDocumentDto);
+  async processDocument(@Body() processDocumentDto: ProcessDocumentDto, @Req() req: Request) {
+    const client = { ip: req.ip, userAgent: req.headers['user-agent']?.slice(0, 200) };
+    return this.documentProcessingService.processDocument(processDocumentDto, client);
   }
 
   @Post('process_document_by_id')
